@@ -55,6 +55,18 @@ OFFLINE_MESSAGE = (
     "Your saved transcripts still work without internet."
 )
 FAILED_MESSAGE = "Could not get the captions for this video. Please try again."
+SERVICE_LIMITED_MESSAGE = (
+    "The free transcript service is over its limit for now. "
+    "Please try again {when}."
+)
+SERVICE_DOWN_MESSAGE = (
+    "The free transcript service is busy or down right now. "
+    "Please try again in a few minutes."
+)
+SERVICE_UNREACHABLE_MESSAGE = (
+    "The app could not reach the free transcript service. "
+    "Please try again in a few minutes."
+)
 
 _WHITESPACE = re.compile(r"\s+")
 _VTT_TIMESTAMP = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})")
@@ -291,12 +303,37 @@ def _ytdlp_error(stderr: str) -> Optional[AppError]:
     return None
 
 
-def _from_public_api(video_id: str) -> Optional[CaptionResult]:
+class _HostedUnavailable(Exception):
+    """The free hosted transcript service could not help right now."""
+
+    def __init__(self, code: str, message: str, status: int = 503) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+def _retry_when(seconds) -> str:
+    """Turn a wait in seconds into plain words, for example "in about 2 minutes"."""
+    try:
+        value = int(seconds)
+    except (TypeError, ValueError):
+        return "in a minute"
+    if value <= 0:
+        return "in a minute"
+    if value <= 90:
+        return "in about a minute"
+    minutes = (value + 59) // 60
+    return f"in about {minutes} minutes"
+
+
+def _from_public_api(video_id: str) -> CaptionResult:
     """Fallback: ask the free TranscribeYouTube API (no key) for captions.
 
-    Return None when the service cannot help right now (rate limit, network,
-    or a failed extraction) so the caller can try the next fallback. Raise
-    AppError when the service gives a final answer about the video.
+    Raise _HostedUnavailable when the service cannot help right now (rate
+    limit, network, or a failed extraction) so the caller can try the next
+    fallback and keep the reason. Raise AppError when the service gives a
+    final answer about the video.
     """
     payload = json.dumps(
         {
@@ -317,15 +354,34 @@ def _from_public_api(video_id: str) -> Optional[CaptionResult]:
     try:
         with urllib.request.urlopen(request, timeout=PUBLIC_API_TIMEOUT) as response:
             body = response.read()
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
-        return None
+    except urllib.error.HTTPError as exc:
+        body = b""
+        try:
+            body = exc.read()
+        except Exception:  # noqa: BLE001 - the error body is optional.
+            pass
+        if exc.code == 429:
+            retry_after = None
+            try:
+                parsed = json.loads(body.decode("utf-8", errors="replace"))
+                if isinstance(parsed, dict):
+                    retry_after = parsed.get("retryAfter")
+            except ValueError:
+                pass
+            raise _HostedUnavailable(
+                "rate_limited",
+                SERVICE_LIMITED_MESSAGE.format(when=_retry_when(retry_after)),
+            ) from exc
+        raise _HostedUnavailable("service_unavailable", SERVICE_DOWN_MESSAGE) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise _HostedUnavailable("service_unavailable", SERVICE_UNREACHABLE_MESSAGE) from exc
 
     try:
         data = json.loads(body.decode("utf-8", errors="replace"))
     except ValueError:
-        return None
+        raise _HostedUnavailable("service_unavailable", SERVICE_DOWN_MESSAGE) from None
     if not isinstance(data, dict):
-        return None
+        raise _HostedUnavailable("service_unavailable", SERVICE_DOWN_MESSAGE)
 
     if not data.get("ok"):
         code = data.get("error")
@@ -333,7 +389,12 @@ def _from_public_api(video_id: str) -> Optional[CaptionResult]:
             raise AppError("no_captions", NO_CAPTIONS_MESSAGE, 422)
         if code == "INVALID_VIDEO_ID":
             raise AppError("video_unavailable", UNAVAILABLE_MESSAGE, 422)
-        return None
+        if code == "RATE_LIMITED":
+            raise _HostedUnavailable(
+                "rate_limited",
+                SERVICE_LIMITED_MESSAGE.format(when=_retry_when(data.get("retryAfter"))),
+            )
+        raise _HostedUnavailable("service_unavailable", SERVICE_DOWN_MESSAGE)
 
     raw: List[CaptionSegment] = []
     for item in data.get("transcript") or []:
@@ -347,7 +408,7 @@ def _from_public_api(video_id: str) -> Optional[CaptionResult]:
         raw.append(CaptionSegment(start, duration, str(item.get("text") or "")))
     segments = normalize_segments(raw)
     if not segments:
-        return None
+        raise _HostedUnavailable("service_unavailable", SERVICE_DOWN_MESSAGE)
 
     language_code = str(data.get("selectedLang") or "en")
     language_name = language_code
@@ -432,18 +493,27 @@ def fetch_caption(video_id: str) -> CaptionResult:
 
     # The first path was blocked. Try the free hosted service, which fetches
     # from a home connection and is not blocked the same way.
+    hosted_issue: Optional[_HostedUnavailable] = None
     try:
         hosted = _from_public_api(video_id)
     except AppError:
         raise
+    except _HostedUnavailable as exc:
+        hosted_issue = exc
+        hosted = None
     except Exception:  # noqa: BLE001 - a fallback must never crash the request.
+        hosted_issue = _HostedUnavailable("service_unavailable", SERVICE_DOWN_MESSAGE)
         hosted = None
     if hosted is not None:
         return hosted
 
     try:
         return _from_ytdlp(video_id)
-    except AppError:
+    except AppError as exc:
+        # If the last path is blocked too, report why the free service failed
+        # instead of blaming YouTube again.
+        if hosted_issue is not None and exc.code == "blocked":
+            raise AppError(hosted_issue.code, hosted_issue.message, hosted_issue.status) from exc
         raise
     except Exception as exc:  # noqa: BLE001 - keep the API response predictable.
         raise AppError("fetch_failed", FAILED_MESSAGE, 502) from exc
