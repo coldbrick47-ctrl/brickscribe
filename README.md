@@ -204,7 +204,8 @@ Errors use a stable shape:
 ```
 
 Codes: `invalid_url`, `no_captions`, `video_unavailable`, `offline`,
-`blocked`, `fetch_failed`, `not_found`, `invalid_request`, `internal_error`.
+`blocked`, `rate_limited`, `service_unavailable`, `fetch_failed`, `not_found`,
+`invalid_request`, `internal_error`.
 
 ---
 
@@ -234,9 +235,16 @@ Codes: `invalid_url`, `no_captions`, `video_unavailable`, `offline`,
 
 - **"Cannot reach YouTube"**: check the internet connection. Fetching needs
   internet.
-- **"YouTube blocked the caption request"**: wait a minute and try again, or
-  try another video. This can happen when the free fallback service is over
-  its per-address limit or is briefly down.
+- **"The free transcript service is over its limit for now"**: the free
+  fallback service allows 5 requests a minute, 30 an hour and 100 a day per
+  address. Wait for the time shown in the message, then try again.
+- **"The free transcript service is busy or down right now"** or **"The app
+  could not reach the free transcript service"**: the free fallback service is
+  having a problem. Wait a few minutes, then try again. Saved transcripts still
+  work.
+- **"YouTube blocked the caption request"**: YouTube blocked the direct fetch,
+  and the `yt-dlp` backup was blocked too. Wait a minute and try again, or try
+  another video.
 - **"This video does not have captions"**: pick a video that has subtitles.
 - **Port 3001 is already in use**: stop the other program, or use
   `--port 3002` and open `http://localhost:3002`.
