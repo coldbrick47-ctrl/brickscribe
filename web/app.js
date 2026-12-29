@@ -132,6 +132,8 @@
     video_unavailable: "This video is not available",
     blocked: "YouTube blocked the request",
     fetch_failed: "Could not get the transcript",
+    rate_limited: "Free transcript service is over its limit",
+    service_unavailable: "Free transcript service is not available",
   };
 
   function showError(message, code) {
