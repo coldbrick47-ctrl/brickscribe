@@ -98,8 +98,12 @@ Render notes, honestly:
   lost when the app restarts or redeploys. Downloaded `.txt` files stay on the
   device. To keep the library on the server, add a persistent disk on a paid
   Render instance and set `BRICKSCRIBE_DATA_DIR` to the disk's mount path.
-- YouTube sometimes blocks captions from data-center addresses. Brickscribe
-  tries the `yt-dlp` fallback, and says so plainly if both paths fail.
+- YouTube blocks captions from most data-center addresses like Render's.
+  When the direct fetch is blocked, Brickscribe asks the free
+  [TranscribeYouTube](https://transcribeyoutube.com/) service (no key, fetches
+  from a home connection), then tries `yt-dlp`. That service allows 5 requests
+  a minute, 30 an hour and 100 a day per address. It sends the video link to
+  that service. If every path fails, Brickscribe says so plainly.
 - Open the permanent address in Safari, not inside another app's browser, so
   downloads and the share sheet work normally.
 
@@ -138,7 +142,8 @@ FastAPI server  (server/app.py)  on port 3001
    |         |            +--> Local SQLite library (server/store.py, data/brickscribe.db)
    |         +--> Captions (server/captions.py)
    |                1. youtube-transcript-api: reads YouTube's public caption tracks
-   |                2. yt-dlp subtitle download: fallback when the first path fails
+   |                2. TranscribeYouTube free API: fallback when YouTube blocks the server
+   |                3. yt-dlp subtitle download: last fallback
    +--> Title and channel (server/youtube.py): YouTube oEmbed endpoint (free, no key)
 ```
 
@@ -169,13 +174,17 @@ The frontend is plain HTML, CSS, and JavaScript. There is no Node build step.
   original language track.
 - Auto-generated captions often repeat the previous line. Exact back-to-back
   repeats are removed.
-- The fallback path downloads English subtitles with `yt-dlp`. It is only used
-  when the primary path is blocked or fails. It tries the `android_vr` player
+- The first fallback asks [TranscribeYouTube](https://transcribeyoutube.com/),
+  a free hosted API with no key. It fetches captions from a home connection,
+  so it works when YouTube blocks the server (Render, for example). Limits per
+  address: 5 requests a minute, 30 an hour, 100 a day. The video link is sent
+  to that service. The service is independent and not part of this project.
+- The last fallback downloads English subtitles with `yt-dlp`. It is only used
+  when the earlier paths are blocked or fail. It tries the `android_vr` player
   client first, because YouTube often asks cloud IPs for a sign-in with the
   default client, then falls back to the default client.
-- If both paths fail (for example, YouTube blocks the request from that
-  network), Brickscribe says so plainly and keeps your saved transcripts
-  usable.
+- If every path fails, Brickscribe says so plainly and keeps your saved
+  transcripts usable.
 
 ### API
 
@@ -203,10 +212,11 @@ Codes: `invalid_url`, `no_captions`, `video_unavailable`, `offline`,
 
 - **A video must have captions.** Videos with captions turned off cannot be
   turned into a transcript.
-- **YouTube can block requests.** YouTube sometimes blocks caption requests
-  from some servers or networks. Brickscribe then tries the `yt-dlp` fallback.
-  If both fail, it says so and asks you to try again later. There is no paid
-  API or key in this project.
+- **YouTube can block requests.** YouTube blocks caption requests from most
+  servers, including Render. Brickscribe then asks the free TranscribeYouTube
+  service (no key, limited per address), then tries `yt-dlp`. If every path
+  fails, it says so and asks you to try again later. There is no paid API or
+  key in this project.
 - **No translation.** Brickscribe returns captions in English when available,
   otherwise in the video's original caption language. It does not translate.
 - **No speech-to-text.** It reads captions. It does not listen to audio.
@@ -225,7 +235,8 @@ Codes: `invalid_url`, `no_captions`, `video_unavailable`, `offline`,
 - **"Cannot reach YouTube"**: check the internet connection. Fetching needs
   internet.
 - **"YouTube blocked the caption request"**: wait a minute and try again, or
-  try another video.
+  try another video. This can happen when the free fallback service is over
+  its per-address limit or is briefly down.
 - **"This video does not have captions"**: pick a video that has subtitles.
 - **Port 3001 is already in use**: stop the other program, or use
   `--port 3002` and open `http://localhost:3002`.
